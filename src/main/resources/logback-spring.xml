@@ -1,26 +1,60 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
-    
-    <!-- Console Appender pour Elastic Beanstalk -->
+
+    <springProperty scope="context" name="QRADAR_SYSLOG_HOST" source="qradar.syslog.host" defaultValue="127.0.0.1"/>
+    <springProperty scope="context" name="QRADAR_SYSLOG_PORT" source="qradar.syslog.port" defaultValue="514"/>
+    <springProperty scope="context" name="QRADAR_SYSLOG_FACILITY" source="qradar.syslog.facility" defaultValue="AUDIT"/>
+
+    <!-- Console Appender standard pour Elastic Beanstalk / CloudWatch -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
-    
-    <!-- Logs spécifiques pour l'inscription aux cours -->
-    <logger name="com.odc.aws_learning.app.service.CourseService" level="DEBUG"/>
-    
-    <!-- Logs pour les transactions -->
-    <logger name="org.springframework.transaction" level="DEBUG"/>
-    <logger name="org.springframework.orm.jpa" level="DEBUG"/>
-    
-    <!-- Logs pour les erreurs -->
-    <logger name="org.springframework" level="INFO"/>
-    <logger name="com.odc.aws_learning" level="DEBUG"/>
-    
-    <!-- Root logger -->
+
+    <!-- Appender dédié aux logs d'audit (format LEEF 1.0 compatible IBM QRadar / CloudWatch / Forwarder Syslog) -->
+    <appender name="AUDIT_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} AUDIT_SIEM %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Appender Syslog optionnel vers IBM QRadar : activer via SPRING_PROFILES_ACTIVE=...,qradar-syslog -->
+    <springProfile name="qradar-syslog">
+        <appender name="QRADAR_SYSLOG" class="ch.qos.logback.classic.net.SyslogAppender">
+            <syslogHost>${QRADAR_SYSLOG_HOST}</syslogHost>
+            <port>${QRADAR_SYSLOG_PORT}</port>
+            <facility>${QRADAR_SYSLOG_FACILITY}</facility>
+            <suffixPattern>ODL-Backend: %msg</suffixPattern>
+        </appender>
+    </springProfile>
+
+    <!-- Logger d'audit métier / sécurité (additivity=false pour éviter la duplication dans CONSOLE) -->
+    <logger name="AUDIT_LOG" level="INFO" additivity="false">
+        <appender-ref ref="AUDIT_CONSOLE"/>
+        <springProfile name="qradar-syslog">
+            <appender-ref ref="QRADAR_SYSLOG"/>
+        </springProfile>
+    </logger>
+
+    <!-- En production : éviter le bruit DEBUG JPA/SQL/Transaction dans CloudWatch et QRadar -->
+    <springProfile name="production">
+        <logger name="org.springframework" level="INFO"/>
+        <logger name="org.springframework.transaction" level="WARN"/>
+        <logger name="org.springframework.orm.jpa" level="WARN"/>
+        <logger name="com.odc.aws_learning" level="INFO"/>
+    </springProfile>
+
+    <!-- Hors production : logs détaillés pour le diagnostic -->
+    <springProfile name="!production">
+        <logger name="com.odc.aws_learning.app.service.CourseService" level="DEBUG"/>
+        <logger name="org.springframework.transaction" level="DEBUG"/>
+        <logger name="org.springframework.orm.jpa" level="DEBUG"/>
+        <logger name="org.springframework" level="INFO"/>
+        <logger name="com.odc.aws_learning" level="DEBUG"/>
+    </springProfile>
+
     <root level="INFO">
         <appender-ref ref="CONSOLE"/>
     </root>

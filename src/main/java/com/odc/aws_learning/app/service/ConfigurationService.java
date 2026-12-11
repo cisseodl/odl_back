@@ -22,10 +22,12 @@ public class ConfigurationService {
 
     private final ConfigurationRepository configurationRepository;
     private final String uploadDir;
+    private final AuditService auditService;
 
-    public ConfigurationService(ConfigurationRepository configurationRepository, @Value("${file.upload-dir}") String uploadDir) {
+    public ConfigurationService(ConfigurationRepository configurationRepository, @Value("${file.upload-dir}") String uploadDir, AuditService auditService) {
         this.configurationRepository = configurationRepository;
         this.uploadDir = uploadDir;
+        this.auditService = auditService;
     }
 
     public CResponse<?> getConfiguration() {
@@ -75,6 +77,11 @@ public class ConfigurationService {
         }
 
         Configuration configurationSaved = configurationRepository.save(config);
+        java.util.Map<String, Object> cfgAudit = new java.util.HashMap<>();
+        cfgAudit.put("configurationId", configurationSaved.getId());
+        cfgAudit.put("homepageTextUpdated", homepageText != null && !homepageText.isEmpty());
+        cfgAudit.put("aboutTextUpdated", aboutText != null && !aboutText.isEmpty());
+        auditService.logCurrentUserAction("CONFIGURATION_UPDATED", "configuration:" + configurationSaved.getId(), cfgAudit);
         return CResponse.success(configurationSaved, "Configuration mise à jour");
     }
 

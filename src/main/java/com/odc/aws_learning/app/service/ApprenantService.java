@@ -64,6 +64,7 @@ public class ApprenantService {
     private final SendEmailService sendEmailService;
     private final EmailAsyncService emailAsyncService;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
     
     @Value("${app.frontend.apprenant.url:https://smart-odc.com}")
     private String frontendUrl;
@@ -162,6 +163,13 @@ public class ApprenantService {
         // IMPORTANT: L'email est envoyé de manière asynchrone pour ne pas bloquer la création du compte
         // Si l'email échoue, on log l'erreur mais on ne fait pas échouer la création
         sendWelcomeEmailAsync(user, savedApprenant, frontendUrl, plainPassword);
+
+        java.util.Map<String, Object> createAudit = new java.util.HashMap<>();
+        createAudit.put("apprenantId", savedApprenant.getId());
+        createAudit.put("targetUserId", user.getId());
+        createAudit.put("targetEmail", user.getEmail());
+        createAudit.put("createdByAdmin", isCreatedByAdmin);
+        auditService.logCurrentUserAction("APPRENANT_CREATED", "apprenant:" + savedApprenant.getId(), createAudit);
 
         return CResponse.success(savedApprenant, "Apprenant créé avec succès.");
     }
@@ -814,21 +822,14 @@ public class ApprenantService {
                 throw new RuntimeException("Erreur lors de la suppression des Notification: " + e.getMessage(), e);
             }
             
-            // Supprimer les ActivityLog
+            // Détacher les ActivityLog au lieu de les supprimer afin de préserver la piste d'audit immuable
             try {
-                System.out.println("Suppression des ActivityLog...");
-                // La méthode findByUserIdOrderByCreatedAtDesc retourne une List (avec Pageable pour la pagination)
-                org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(0, Integer.MAX_VALUE);
-                List<com.odc.aws_learning.app.entity.ActivityLog> activityLogs = activityLogRepository.findByUserIdOrderByCreatedAtDesc(user.getId(), pageable);
-                System.out.println("Nombre de ActivityLog trouvés: " + activityLogs.size());
-                if (!activityLogs.isEmpty()) {
-                    activityLogRepository.deleteAll(activityLogs);
-                    System.out.println("ActivityLog supprimés avec succès");
-                }
+                int detachedCount = activityLogRepository.detachUser(user.getId());
+                System.out.println("ActivityLog détachés (conservés pour audit): " + detachedCount);
             } catch (Exception e) {
-                System.err.println("Erreur lors de la suppression des ActivityLog pour l'utilisateur " + user.getId() + ": " + e.getMessage());
+                System.err.println("Erreur lors du détachement des ActivityLog pour l'utilisateur " + user.getId() + ": " + e.getMessage());
                 e.printStackTrace();
-                throw new RuntimeException("Erreur lors de la suppression des ActivityLog: " + e.getMessage(), e);
+                throw new RuntimeException("Erreur lors du détachement des ActivityLog: " + e.getMessage(), e);
             }
             
             // Supprimer les Testimonial
@@ -846,6 +847,9 @@ public class ApprenantService {
                 throw new RuntimeException("Erreur lors de la suppression des Testimonial: " + e.getMessage(), e);
             }
             
+            Long deletedUserId = user.getId();
+            String deletedEmail = user.getEmail();
+
             // Supprimer d'abord l'Apprenant avant l'utilisateur pour éviter les problèmes de contrainte
             System.out.println("Suppression de l'apprenant...");
             apprenantRepository.delete(apprenant);
@@ -855,6 +859,12 @@ public class ApprenantService {
             // Supprimer l'utilisateur après avoir supprimé toutes les relations
             userRepository.delete(user);
             System.out.println("Utilisateur supprimé avec succès");
+
+            java.util.Map<String, Object> deleteAudit = new java.util.HashMap<>();
+            deleteAudit.put("apprenantId", id);
+            deleteAudit.put("deletedUserId", deletedUserId);
+            deleteAudit.put("deletedEmail", deletedEmail);
+            auditService.logCurrentUserAction("APPRENANT_DELETED", "apprenant:" + id, deleteAudit);
             
             return CResponse.success(null, "Apprenant et utilisateur associé supprimés avec succès.");
         } catch (org.springframework.dao.DataIntegrityViolationException e) {

@@ -59,8 +59,8 @@ public class User implements UserDetails {
     @JsonManagedReference // Added for Notification
     private List<Notification> notifications = new ArrayList<>();
 
-    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
-    @JsonManagedReference // Added for ActivityLog
+    @OneToMany(mappedBy = "user")
+    @JsonManagedReference // Added for ActivityLog (sans CascadeType.ALL ni orphanRemoval pour préserver les logs d'audit)
     private List<ActivityLog> activityLogs = new ArrayList<>();
 
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
@@ -319,7 +319,6 @@ public class User implements UserDetails {
                Objects.equals(instructor, user.instructor) &&
                Objects.equals(certificates, user.certificates) &&
                Objects.equals(notifications, user.notifications) && // Added
-               Objects.equals(activityLogs, user.activityLogs) && // Added
                Objects.equals(userProgresses, user.userProgresses) && // Added
                Objects.equals(reviews, user.reviews) && // Added
                Objects.equals(labSessions, user.labSessions) && // Added
@@ -328,7 +327,7 @@ public class User implements UserDetails {
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, fullName, email, password, phone, activate, avatar, emailNotificationsEnabled, smsNotificationsEnabled, apprenant, admin, instructor, certificates, notifications, activityLogs, userProgresses, reviews, labSessions, learnerModules); // Added
+        return Objects.hash(id, fullName, email, password, phone, activate, avatar, emailNotificationsEnabled, smsNotificationsEnabled, apprenant, admin, instructor, certificates, notifications, userProgresses, reviews, labSessions, learnerModules); // Added
     }
 
     @Override

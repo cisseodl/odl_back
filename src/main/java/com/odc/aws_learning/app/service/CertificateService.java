@@ -37,6 +37,7 @@ public class CertificateService {
     private final CertificateRepository certificateRepository;
     private final UploadFileService uploadFileService;
     private final SendEmailService sendEmailService;
+    private final AuditService auditService;
 
     @Value("${file.upload-dir}")
     private String uploadDir;
@@ -165,6 +166,7 @@ public class CertificateService {
                 certificate.setIssuedAt(java.time.Instant.now());
                 certificate.setCertificateUrl(certificateUrl);
                 certificateRepository.save(certificate);
+                logCertificateIssued(certificate);
 
                 return CResponse.success(certificate, "Certificat généré et enregistré avec succès.");
             } catch (IOException ioException) {
@@ -276,6 +278,7 @@ public class CertificateService {
                 certificate.setIssuedAt(java.time.Instant.now());
                 certificate.setCertificateUrl(certificateUrl);
                 certificateRepository.save(certificate);
+                logCertificateIssued(certificate);
                 return CResponse.success(certificate, "Certificat généré et enregistré avec succès.");
             } catch (IOException ioException) {
                 throw new RuntimeException("Erreur lors de l'upload du certificat vers le stockage local: " + ioException.getMessage(), ioException);
@@ -364,6 +367,7 @@ public class CertificateService {
             certificate.setIssuedAt(java.time.Instant.now());
             certificate.setCertificateUrl(certificateUrl);
             certificateRepository.save(certificate);
+            logCertificateIssued(certificate);
             String emailTo = (attempt.getCertificateEmail() != null && !attempt.getCertificateEmail().isBlank()) ? attempt.getCertificateEmail().trim() : null;
             if (emailTo != null && sendEmailService != null && sendEmailService.isEmailConfigured()) {
                 try {
@@ -471,6 +475,7 @@ public class CertificateService {
                 certificate.setIssuedAt(java.time.Instant.now());
                 certificate.setCertificateUrl(certificateUrl);
                 certificateRepository.save(certificate);
+                logCertificateIssued(certificate);
 
                 return CResponse.success(certificate, "Certificat généré et enregistré avec succès.");
             } catch (IOException ioException) {
@@ -479,5 +484,14 @@ public class CertificateService {
         } catch (Exception e) {
             throw new RuntimeException("Erreur lors de la génération du certificat PDF", e);
         }
+    }
+
+    private void logCertificateIssued(Certificate certificate) {
+        java.util.Map<String, Object> details = new java.util.HashMap<>();
+        details.put("certificateId", certificate.getId());
+        details.put("uniqueCode", certificate.getUniqueCode());
+        details.put("courseId", certificate.getCourse() != null ? certificate.getCourse().getId() : null);
+        details.put("recipientUserId", certificate.getUser() != null ? certificate.getUser().getId() : null);
+        auditService.logCurrentUserAction("CERTIFICATE_ISSUED", "certificate:" + certificate.getId(), details);
     }
 }

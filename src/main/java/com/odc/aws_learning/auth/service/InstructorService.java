@@ -1,5 +1,7 @@
 package com.odc.aws_learning.auth.service;
 
+import com.odc.aws_learning.app.repository.ActivityLogRepository;
+import com.odc.aws_learning.app.service.AuditService;
 import com.odc.aws_learning.app.service.SendEmailService;
 import com.odc.aws_learning.app.service.EmailAsyncService;
 import com.odc.aws_learning.auth.base.response.CResponse;
@@ -18,7 +20,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -34,6 +38,8 @@ public class InstructorService {
     private final EmailAsyncService emailAsyncService;
     private final InstructorSideEffectsService sideEffectsService;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
+    private final ActivityLogRepository activityLogRepository;
     
     @Value("${app.frontend.url:https://admin.smart-odc.com}")
     private String frontendUrl;
@@ -304,7 +310,13 @@ public class InstructorService {
                         userRepository.save(user);
                     }
 
-                    return CResponse.success(instructorRepository.save(instructor), "Instructeur mis à jour avec succès.");
+                    Instructor saved = instructorRepository.save(instructor);
+                    Map<String, Object> updateDetails = new HashMap<>();
+                    updateDetails.put("instructorId", saved.getId());
+                    updateDetails.put("targetUserId", user != null ? user.getId() : null);
+                    updateDetails.put("targetEmail", user != null ? user.getEmail() : null);
+                    auditService.logCurrentUserAction("INSTRUCTOR_UPDATED", "instructor:" + saved.getId(), updateDetails);
+                    return CResponse.success(saved, "Instructeur mis à jour avec succès.");
                 }).orElse(CResponse.error("Instructeur non trouvé avec l'ID: " + id));
     }
 
@@ -314,10 +326,22 @@ public class InstructorService {
         if (instructorOptional.isPresent()) {
             Instructor instructor = instructorOptional.get();
             User user = instructor.getUser();
+            Long deletedUserId = user != null ? user.getId() : null;
+            String deletedEmail = user != null ? user.getEmail() : null;
+
+            if (deletedUserId != null) {
+                activityLogRepository.detachUser(deletedUserId);
+            }
             
             // Supprimer l'utilisateur, ce qui supprimera automatiquement l'Instructor en cascade
             // grâce à CascadeType.ALL et orphanRemoval = true dans la relation User -> Instructor
             userRepository.delete(user);
+
+            Map<String, Object> deleteDetails = new HashMap<>();
+            deleteDetails.put("instructorId", id);
+            deleteDetails.put("deletedUserId", deletedUserId);
+            deleteDetails.put("deletedEmail", deletedEmail);
+            auditService.logCurrentUserAction("INSTRUCTOR_DELETED", "instructor:" + id, deleteDetails);
             
             return CResponse.success(null, "Instructeur et utilisateur associé supprimés avec succès.");
         }

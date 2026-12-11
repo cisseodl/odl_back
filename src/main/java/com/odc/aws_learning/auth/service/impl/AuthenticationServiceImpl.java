@@ -5,6 +5,7 @@ import com.odc.aws_learning.app.entity.Apprenant;
 import com.odc.aws_learning.app.entity.Cohorte;
 import com.odc.aws_learning.app.repository.ApprenantRepository;
 import com.odc.aws_learning.app.repository.CohorteRepository;
+import com.odc.aws_learning.app.service.AuditService;
 import com.odc.aws_learning.app.service.SendEmailService;
 import com.odc.aws_learning.app.service.UploadFileService;
 import com.odc.aws_learning.auth.dao.request.SignUpRequest;
@@ -27,6 +28,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -39,6 +42,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     private final AuthenticationManager authenticationManager;
     private final UploadFileService uploadFileService;
     private final SendEmailService sendEmailService;
+    private final AuditService auditService;
 
 
     @Override
@@ -118,7 +122,13 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
            var jwt = jwtService.generateToken(savedUser);
            JwtAuthenticationResponse authenticationResponse = new JwtAuthenticationResponse(jwt, savedUser);
-           
+
+           Map<String, Object> signupDetails = new HashMap<>();
+           signupDetails.put("targetUserId", savedUser.getId());
+           signupDetails.put("email", savedUser.getEmail());
+           signupDetails.put("skipApprenantProfile", skipApprenant);
+           auditService.logActorAction(savedUser, "USER_SIGNUP", "user:" + savedUser.getId(), signupDetails, "SUCCESS");
+
            // Ne pas envoyer d'email lors de la création d'un utilisateur
            // L'email sera envoyé uniquement lors de la promotion à un rôle (admin, instructeur, apprenant)
            
@@ -142,11 +152,17 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
                 applicationUser.get().setPassword(passwordEncoder.encode(updatePass.getPass2()));
                 userRepository.save(applicationUser.get());
+                Map<String, Object> pwdDetails = new HashMap<>();
+                pwdDetails.put("email", applicationUser.get().getEmail());
+                auditService.logActorAction(applicationUser.get(), "PASSWORD_CHANGED", "user:" + applicationUser.get().getId(), pwdDetails, "SUCCESS");
                 return CResponse.success(null, "Mot de passe modifié avec succès.");
             }
             return CResponse.error("Cet utilisateur n'existe pas");
         } catch (Exception e) {
             System.err.println(e);
+            Map<String, Object> failDetails = new HashMap<>();
+            failDetails.put("email", updatePass != null ? updatePass.getUsername() : null);
+            auditService.logAnonymousAction("PASSWORD_CHANGED", "auth", failDetails, "FAILURE");
             return CResponse.error("Modification du mot de passe échoué. Merci de vérifier si l'ancien mot de passe est correct");
         }
     }
@@ -158,6 +174,10 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             Optional<User> userOptional = userRepository.findByEmailWithRoles(request.getEmail());
             if (userOptional.isEmpty()) {
                 System.err.println("DEBUG - Tentative de connexion avec email inexistant: " + request.getEmail());
+                Map<String, Object> failDetails = new HashMap<>();
+                failDetails.put("email", request.getEmail());
+                failDetails.put("reason", "USER_NOT_FOUND");
+                auditService.logAnonymousAction("LOGIN_FAILED", "auth", failDetails, "FAILURE");
                 return CResponse.error("Email ou mot de passe incorrect.");
             }
             
@@ -165,21 +185,43 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             System.out.println("DEBUG - Tentative de connexion pour: " + request.getEmail() + " | Activate: " + user.getActivate());
             
             // Authentifier l'utilisateur avec Spring Security
-        authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(request.getEmail(), request.getPassword()));
+            authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(request.getEmail(), request.getPassword()));
             
             // Générer le token JWT
-        var jwt = jwtService.generateToken(user);
+            var jwt = jwtService.generateToken(user);
             JwtAuthenticationResponse authenticationResponse = new JwtAuthenticationResponse(jwt, user);
             
+            Map<String, Object> loginDetails = new HashMap<>();
+            loginDetails.put("email", user.getEmail());
+            auditService.logActorAction(user, "LOGIN_SUCCESS", "auth", loginDetails, "SUCCESS");
+
             System.out.println("DEBUG - Connexion réussie pour: " + request.getEmail());
-        return CResponse.success(authenticationResponse, "Authentification réussie");
+            return CResponse.success(authenticationResponse, "Authentification réussie");
             
         } catch (BadCredentialsException e) {
             System.err.println("DEBUG - BadCredentialsException pour: " + request.getEmail() + " | Message: " + e.getMessage());
+            Optional<User> existing = userRepository.findByEmail(request.getEmail());
+            Map<String, Object> failDetails = new HashMap<>();
+            failDetails.put("email", request.getEmail());
+            failDetails.put("reason", "BAD_CREDENTIALS");
+            if (existing.isPresent()) {
+                auditService.logActorAction(existing.get(), "LOGIN_FAILED", "auth", failDetails, "FAILURE");
+            } else {
+                auditService.logAnonymousAction("LOGIN_FAILED", "auth", failDetails, "FAILURE");
+            }
             return CResponse.error("Email ou mot de passe incorrect.");
         } catch (AuthenticationException e) {
             System.err.println("DEBUG - AuthenticationException pour: " + request.getEmail() + " | Type: " + e.getClass().getSimpleName() + " | Message: " + e.getMessage());
+            Optional<User> existing = userRepository.findByEmail(request.getEmail());
+            Map<String, Object> failDetails = new HashMap<>();
+            failDetails.put("email", request.getEmail());
+            failDetails.put("reason", e.getClass().getSimpleName());
+            if (existing.isPresent()) {
+                auditService.logActorAction(existing.get(), "LOGIN_FAILED", "auth", failDetails, "FAILURE");
+            } else {
+                auditService.logAnonymousAction("LOGIN_FAILED", "auth", failDetails, "FAILURE");
+            }
             return CResponse.error("Erreur d'authentification. Veuillez vérifier vos identifiants.");
         } catch (Exception e) {
             System.err.println("DEBUG - Exception inattendue lors de la connexion: " + e.getClass().getSimpleName());
@@ -205,6 +247,9 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 String newPass = makePassword(6);
                 applicationUser.get().setPassword(passwordEncoder.encode(newPass));
                 userRepository.save(applicationUser.get());
+                Map<String, Object> resetDetails = new HashMap<>();
+                resetDetails.put("email", applicationUser.get().getEmail());
+                auditService.logActorAction(applicationUser.get(), "PASSWORD_RESET", "user:" + applicationUser.get().getId(), resetDetails, "SUCCESS");
                 // Email désactivé pour le développement local
                 // sendEmailService.sendEmailWithAttachment(applicationUser.get().getEmail(), newPass, "LOGIS NOUVEAU MOT DE PASSE");
                 System.out.println("DEBUG - Nouveau mot de passe généré: " + newPass);

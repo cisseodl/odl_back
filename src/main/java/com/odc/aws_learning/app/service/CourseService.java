@@ -76,8 +76,9 @@ public class CourseService {
     private final NotificationService notificationService;
     private final EnrollmentNotificationSender enrollmentNotificationSender;
     private final SendEmailService sendEmailService;
+    private final AuditService auditService;
 
-    public CourseService(CoursesRepository coursesRepository, CourseMapper courseMapper, InstructorMapper instructorMapper, ReviewRepository reviewRepository, UserProgressRepository userProgressRepository, UserRepository userRepository, CategorieRepository categorieRepository, InstructorProfileRepository instructorProfileRepository, DetailsCourseRepo detailsCourseRepo, ModuleRepository moduleRepository, LessonRepository lessonRepository, CertificateRepository certificateRepository, CertificateService certificateService, CourseEnrollmentExpectationsRepository courseEnrollmentExpectationsRepository, NotificationService notificationService, EnrollmentNotificationSender enrollmentNotificationSender, SendEmailService sendEmailService) {
+    public CourseService(CoursesRepository coursesRepository, CourseMapper courseMapper, InstructorMapper instructorMapper, ReviewRepository reviewRepository, UserProgressRepository userProgressRepository, UserRepository userRepository, CategorieRepository categorieRepository, InstructorProfileRepository instructorProfileRepository, DetailsCourseRepo detailsCourseRepo, ModuleRepository moduleRepository, LessonRepository lessonRepository, CertificateRepository certificateRepository, CertificateService certificateService, CourseEnrollmentExpectationsRepository courseEnrollmentExpectationsRepository, NotificationService notificationService, EnrollmentNotificationSender enrollmentNotificationSender, SendEmailService sendEmailService, AuditService auditService) {
         this.coursesRepository = coursesRepository;
         this.courseMapper = courseMapper;
         this.instructorMapper = instructorMapper;
@@ -96,6 +97,7 @@ public class CourseService {
         this.notificationService = notificationService;
         this.enrollmentNotificationSender = enrollmentNotificationSender;
         this.sendEmailService = sendEmailService;
+        this.auditService = auditService;
     }
 
     @Transactional(readOnly = true)
@@ -531,6 +533,12 @@ public class CourseService {
         // Utiliser une requête qui charge explicitement la catégorie avec FETCH JOIN
         Courses courseWithCategory = coursesRepository.findByIdWithRelations(savedCourse.getId())
                 .orElseThrow(() -> new RuntimeException("Course not found after creation"));
+
+        java.util.Map<String, Object> createAudit = new java.util.HashMap<>();
+        createAudit.put("courseId", savedCourse.getId());
+        createAudit.put("courseTitle", savedCourse.getTitle());
+        createAudit.put("instructorId", instructor.getId());
+        auditService.logCurrentUserAction("COURSE_CREATED", "course:" + savedCourse.getId(), createAudit);
         
         return courseMapper.toDto(courseWithCategory); // Calculated fields will be null here
         } catch (RuntimeException e) {
@@ -651,6 +659,12 @@ public class CourseService {
                 }
             });
         }
+        java.util.Map<String, Object> updateAudit = new java.util.HashMap<>();
+        updateAudit.put("courseId", updatedCourse.getId());
+        updateAudit.put("courseTitle", updatedCourse.getTitle());
+        updateAudit.put("status", updatedCourse.getStatus() != null ? updatedCourse.getStatus().name() : null);
+        auditService.logCurrentUserAction("COURSE_UPDATED", "course:" + updatedCourse.getId(), updateAudit);
+
         return courseMapper.toDto(updatedCourse);
     }
 
@@ -716,6 +730,24 @@ public class CourseService {
         }
 
         coursesRepository.save(course);
+
+        String validationAuditAction;
+        if (request.getAction() == com.odc.aws_learning.app.dto.CourseValidationRequest.ValidationAction.APPROVE) {
+            validationAuditAction = course.getStatus() == CourseStatus.PUBLIE ? "COURSE_PUBLISHED" : "COURSE_IN_REVIEW";
+        } else if (request.getAction() == com.odc.aws_learning.app.dto.CourseValidationRequest.ValidationAction.REJECT) {
+            validationAuditAction = "COURSE_REJECTED";
+        } else {
+            validationAuditAction = "COURSE_WITHDRAWN";
+        }
+        java.util.Map<String, Object> valAudit = new java.util.HashMap<>();
+        valAudit.put("courseId", course.getId());
+        valAudit.put("courseTitle", course.getTitle());
+        valAudit.put("newStatus", course.getStatus() != null ? course.getStatus().name() : null);
+        if (request.getReason() != null) {
+            valAudit.put("reason", request.getReason());
+        }
+        auditService.logCurrentUserAction(validationAuditAction, "course:" + course.getId(), valAudit);
+
         // Recharger avec relations + modules pour éviter NPE/LazyInitializationException au mapping
         Courses reloaded = coursesRepository.findByIdWithRelationsAndModules(courseId)
                 .orElseThrow(() -> new RuntimeException("Cours introuvable après mise à jour"));
@@ -733,7 +765,12 @@ public class CourseService {
     }
 
     public void deleteCourse(Long id) {
+        String courseTitle = coursesRepository.findById(id).map(Courses::getTitle).orElse(null);
         coursesRepository.deleteById(id);
+        java.util.Map<String, Object> deleteAudit = new java.util.HashMap<>();
+        deleteAudit.put("courseId", id);
+        deleteAudit.put("courseTitle", courseTitle);
+        auditService.logCurrentUserAction("COURSE_DELETED", "course:" + id, deleteAudit);
     }
     private void populateCalculatedFields(CourseDto dto, Courses course) {
         try {
@@ -914,6 +951,11 @@ public class CourseService {
             } else {
                 logger.warn("⚠️ Aucun formateur associé au cours");
             }
+            java.util.Map<String, Object> enrollAudit = new java.util.HashMap<>();
+            enrollAudit.put("courseId", course.getId());
+            enrollAudit.put("courseTitle", course.getTitle());
+            enrollAudit.put("learnerId", user.getId());
+            auditService.logActorAction(user, "COURSE_ENROLLED", "course:" + course.getId(), enrollAudit, "SUCCESS");
             return successResponse;
         } catch (Exception e) {
             logger.error("❌❌❌ ERREUR LORS DE L'INSCRIPTION AU COURS ❌❌❌", e);
@@ -1003,6 +1045,12 @@ public class CourseService {
             // Supprimer l'inscription
             detailsCourseRepo.delete(enrollmentOptional.get());
 
+            java.util.Map<String, Object> unenrollAudit = new java.util.HashMap<>();
+            unenrollAudit.put("courseId", courseId);
+            unenrollAudit.put("courseTitle", courseOptional.get().getTitle());
+            unenrollAudit.put("learnerId", userId);
+            auditService.logCurrentUserAction("COURSE_UNENROLLED", "course:" + courseId, unenrollAudit);
+
             return CResponse.success(null, "Désinscription du cours réussie");
         } catch (Exception e) {
             return CResponse.error("Erreur lors de la désinscription: " + e.getMessage());
@@ -1052,6 +1100,13 @@ public class CourseService {
                 // Ne pas faire échouer la requête si l'email échoue
                 org.slf4j.LoggerFactory.getLogger(CourseService.class).warn("Envoi email félicitations certificat échoué: {}", e.getMessage());
             }
+            java.util.Map<String, Object> certAudit = new java.util.HashMap<>();
+            certAudit.put("courseId", courseId);
+            certAudit.put("courseTitle", course.getTitle());
+            certAudit.put("learnerId", learnerId);
+            certAudit.put("certificateCode", certResponse.getData() != null ? certResponse.getData().getUniqueCode() : null);
+            auditService.logActorAction(instructorOrAdmin, "CERTIFICATE_APPROVED_BY_LABS", "course:" + courseId, certAudit, "SUCCESS");
+
             return CResponse.success(certResponse.getData(), "Certificat attribué avec succès. Un email de félicitations a été envoyé à l'apprenant.");
         } catch (Exception e) {
             return CResponse.error("Erreur lors de l'attribution du certificat: " + e.getMessage());

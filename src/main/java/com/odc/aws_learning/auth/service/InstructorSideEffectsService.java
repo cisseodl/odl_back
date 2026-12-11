@@ -6,7 +6,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -45,14 +47,14 @@ public class InstructorSideEffectsService {
      * Exécuter hors transaction principale pour éviter rollback-only.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void logActivity(Long userId, Long instructorId, String fullName, String email) {
+    public void logActivity(Long targetUserId, Long instructorId, String fullName, String email) {
         try {
-            auditService.logActivity(
-                userId,
-                "create",
-                "instructor",
-                "{\"instructorId\":" + instructorId + ",\"userName\":\"" + (fullName != null ? fullName : email) + "\"}"
-            );
+            Map<String, Object> details = new HashMap<>();
+            details.put("instructorId", instructorId);
+            details.put("targetUserId", targetUserId);
+            details.put("targetUserName", fullName != null ? fullName : email);
+            details.put("targetEmail", email);
+            auditService.logCurrentUserAction("INSTRUCTOR_CREATED", "instructor:" + instructorId, details);
         } catch (Exception e) {
             System.err.println("Erreur lors de l'enregistrement du log d'activité (non bloquante): " + e.getMessage());
             e.printStackTrace();

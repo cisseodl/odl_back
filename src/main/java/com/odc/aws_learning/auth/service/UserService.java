@@ -7,10 +7,12 @@ import com.odc.aws_learning.auth.entities.User;
 import com.odc.aws_learning.app.entity.Apprenant; // Added
 import com.odc.aws_learning.auth.entities.Instructor; // Added
 import com.odc.aws_learning.auth.repository.UserRepository;
+import com.odc.aws_learning.app.repository.ActivityLogRepository;
 import com.odc.aws_learning.app.repository.ApprenantRepository; // Added
 import com.odc.aws_learning.auth.repository.InstructorRepository; // Added
 import com.odc.aws_learning.app.repository.DetailsCourseRepo; // Added
 import com.odc.aws_learning.app.repository.CertificateRepository;
+import com.odc.aws_learning.app.service.AuditService;
 import com.odc.aws_learning.app.entity.DetailsCourse; // Added
 import com.odc.aws_learning.app.entity.Certificate;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +43,8 @@ public class UserService implements UserDetailsService {
     private final InstructorRepository instructorRepository; // Injected
     private final DetailsCourseRepo detailsCourseRepo; // Injected
     private final CertificateRepository certificateRepository;
+    private final AuditService auditService;
+    private final ActivityLogRepository activityLogRepository;
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
@@ -331,6 +335,10 @@ public class UserService implements UserDetailsService {
         }
 
         userRepository.save(user);
+        Map<String, Object> profileDetails = new HashMap<>();
+        profileDetails.put("targetUserId", user.getId());
+        profileDetails.put("email", user.getEmail());
+        auditService.logActorAction(user, "PROFILE_UPDATED", "user:" + user.getId(), profileDetails, "SUCCESS");
         return CResponse.success(profileDto, "Profil utilisateur mis à jour avec succès.");
     }
 
@@ -347,6 +355,11 @@ public class UserService implements UserDetailsService {
         User user = userOptional.get();
         user.setActivate(false);
         userRepository.save(user);
+
+        Map<String, Object> details = new HashMap<>();
+        details.put("targetUserId", user.getId());
+        details.put("targetEmail", user.getEmail());
+        auditService.logCurrentUserAction("USER_BLACKLISTED", "user:" + user.getId(), details);
         
         return CResponse.success(null, "Utilisateur blacklisté (désactivé) avec succès.");
     }
@@ -364,14 +377,17 @@ public class UserService implements UserDetailsService {
         User user = userOptional.get();
         user.setActivate(true);
         userRepository.save(user);
+
+        Map<String, Object> details = new HashMap<>();
+        details.put("targetUserId", user.getId());
+        details.put("targetEmail", user.getEmail());
+        auditService.logCurrentUserAction("USER_UNBLACKLISTED", "user:" + user.getId(), details);
         
         return CResponse.success(null, "Utilisateur déblacklisté (réactivé) avec succès.");
     }
 
     /**
-     * Supprime un utilisateur et toutes ses entités liées en cascade (Admin, Instructor, Apprenant, Certificates, etc.)
-     * Grâce à CascadeType.ALL et orphanRemoval = true dans les relations @OneToOne et @OneToMany,
-     * la suppression de l'utilisateur supprimera automatiquement toutes les entités liées.
+     * Supprime un utilisateur et ses entités métier liées tout en préservant l'historique d'audit (ActivityLogs).
      */
     @Transactional
     public CResponse<?> deleteUser(Long userId) {
@@ -381,18 +397,17 @@ public class UserService implements UserDetailsService {
         }
         
         User user = userOptional.get();
-        
-        // La suppression de l'utilisateur supprimera automatiquement en cascade :
-        // - Admin (si présent)
-        // - Instructor (si présent)
-        // - Apprenant (si présent)
-        // - Certificates
-        // - Notifications
-        // - ActivityLogs
-        // - UserProgresses
-        // - Reviews
-        // - etc. (toutes les entités avec cascade = CascadeType.ALL et orphanRemoval = true)
+        String deletedEmail = user.getEmail();
+
+        // Détacher les ActivityLogs avant suppression pour préserver la piste d'audit immuable
+        activityLogRepository.detachUser(userId);
+
         userRepository.delete(user);
+
+        Map<String, Object> details = new HashMap<>();
+        details.put("deletedUserId", userId);
+        details.put("deletedEmail", deletedEmail);
+        auditService.logCurrentUserAction("USER_DELETED", "user:" + userId, details);
         
         return CResponse.success(null, "Utilisateur et toutes ses données associées supprimés avec succès.");
     }

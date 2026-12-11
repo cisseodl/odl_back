@@ -1,5 +1,6 @@
 package com.odc.aws_learning.auth.service;
 
+import com.odc.aws_learning.app.repository.ActivityLogRepository;
 import com.odc.aws_learning.app.service.SendEmailService;
 import com.odc.aws_learning.auth.base.response.CResponse;
 import com.odc.aws_learning.auth.dto.AdminWithUserDto;
@@ -12,7 +13,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -25,6 +28,7 @@ public class AdminService {
     private final SendEmailService sendEmailService;
     private final com.odc.aws_learning.app.service.AuditService auditService;
     private final com.odc.aws_learning.app.service.NotificationService notificationService;
+    private final ActivityLogRepository activityLogRepository;
     
     @Value("${app.frontend.url:https://admin.smart-odc.com}")
     private String frontendUrl;
@@ -56,11 +60,14 @@ public class AdminService {
         existingUser.setAdmin(savedAdmin);
         userRepository.save(existingUser);
 
-        // Créer un log d'activité
+        // Créer un log d'activité (acteur = admin connecté, cible dans details via ObjectMapper)
         try {
-            auditService.logActivity(existingUser.getId(), "create", "admin", 
-                "{\"adminId\":" + savedAdmin.getId() + ",\"userName\":\"" + 
-                (existingUser.getFullName() != null ? existingUser.getFullName() : existingUser.getEmail()) + "\"}");
+            Map<String, Object> details = new HashMap<>();
+            details.put("adminId", savedAdmin.getId());
+            details.put("targetUserId", existingUser.getId());
+            details.put("targetUserName", existingUser.getFullName() != null ? existingUser.getFullName() : existingUser.getEmail());
+            details.put("targetEmail", existingUser.getEmail());
+            auditService.logCurrentUserAction("ADMIN_CREATED", "admin:" + savedAdmin.getId(), details);
         } catch (Exception e) {
             System.err.println("Erreur lors de la création du log d'activité: " + e.getMessage());
         }
@@ -175,6 +182,12 @@ public class AdminService {
         
         // Convertir en DTO pour la réponse
         AdminWithUserDto adminDto = AdminWithUserDto.fromAdmin(savedAdmin);
+
+        Map<String, Object> updateDetails = new HashMap<>();
+        updateDetails.put("adminId", savedAdmin.getId());
+        updateDetails.put("targetUserId", savedUser.getId());
+        updateDetails.put("targetEmail", savedUser.getEmail());
+        auditService.logCurrentUserAction("ADMIN_UPDATED", "admin:" + savedAdmin.getId(), updateDetails);
         
         return CResponse.success(adminDto, "Administrateur mis à jour avec succès.");
     }
@@ -185,10 +198,23 @@ public class AdminService {
         if (adminOptional.isPresent()) {
             Admin admin = adminOptional.get();
             User user = admin.getUser();
+            Long deletedUserId = user != null ? user.getId() : null;
+            String deletedEmail = user != null ? user.getEmail() : null;
+
+            // Préserver l'historique d'audit en détachant uniquement la FK user_id
+            if (deletedUserId != null) {
+                activityLogRepository.detachUser(deletedUserId);
+            }
             
             // Supprimer l'utilisateur, ce qui supprimera automatiquement l'Admin en cascade
             // grâce à CascadeType.ALL et orphanRemoval = true dans la relation User -> Admin
             userRepository.delete(user);
+
+            Map<String, Object> deleteDetails = new HashMap<>();
+            deleteDetails.put("adminId", id);
+            deleteDetails.put("deletedUserId", deletedUserId);
+            deleteDetails.put("deletedEmail", deletedEmail);
+            auditService.logCurrentUserAction("ADMIN_DELETED", "admin:" + id, deleteDetails);
             
             return CResponse.success(null, "Administrateur et utilisateur associé supprimés avec succès.");
         }

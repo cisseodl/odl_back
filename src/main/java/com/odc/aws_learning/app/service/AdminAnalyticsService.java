@@ -1,6 +1,8 @@
 package com.odc.aws_learning.app.service;
 
 import com.odc.aws_learning.app.constante.CourseStatus;
+import com.odc.aws_learning.app.dto.AuditLogDto;
+import com.odc.aws_learning.app.dto.AuditLogSiemDto;
 import com.odc.aws_learning.app.entity.ActivityLog;
 import com.odc.aws_learning.app.entity.Apprenant;
 import com.odc.aws_learning.app.entity.Courses;
@@ -45,6 +47,7 @@ import java.math.BigInteger;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -134,7 +137,8 @@ public class AdminAnalyticsService {
             long coursesEnrolled = detailsCourseRepo.countByLearnerId(user.getId());
             long coursesCompleted = detailsCourseRepo.countByLearner_IdAndCompleted(user.getId(), true);
             Double avgScore = userQuizAttemptRepository.averageScorePercentageByUserId(user.getId());
-            Optional<ActivityLog> lastLog = activityLogRepository.findFirstByUserIdOrderByCreatedAtDesc(user.getId());
+            List<ActivityLog> latestLogs = activityLogRepository.findLatestByActorOrUserId(user.getId(), PageRequest.of(0, 1));
+            Optional<ActivityLog> lastLog = latestLogs.isEmpty() ? Optional.empty() : Optional.of(latestLogs.get(0));
 
             return UserActivitySummaryDTO.builder()
                     .userId(user.getId())
@@ -369,32 +373,81 @@ public class AdminAnalyticsService {
         return dataPoints;
     }
 
-    public Page<ActivityLog> getAuditLogs(Pageable pageable, Long userId, String action, String resource, String startDate, String endDate) {
-        Specification<ActivityLog> spec = (root, query, criteriaBuilder) -> {
+    public Page<AuditLogDto> getAuditLogs(Pageable pageable, Long userId, String action, String resource, String search, String startDate, String endDate) {
+        Specification<ActivityLog> spec = buildAuditLogSpecification(userId, action, resource, search, startDate, endDate);
+        return activityLogRepository.findAll(spec, pageable).map(AuditLogDto::fromEntity);
+    }
+
+    public Page<AuditLogSiemDto> getAuditLogsSiem(Pageable pageable, Long actorId, String action, String startDate, String endDate) {
+        Specification<ActivityLog> spec = buildAuditLogSpecification(actorId, action, null, null, startDate, endDate);
+        return activityLogRepository.findAll(spec, pageable).map(AuditLogSiemDto::fromEntity);
+    }
+
+    private Specification<ActivityLog> buildAuditLogSpecification(Long actorOrUserId, String action, String resource, String search, String startDate, String endDate) {
+        LocalDateTime parsedStart = parseDateParam(startDate, false, "startDate");
+        LocalDateTime parsedEndExclusive = parseDateParam(endDate, true, "endDate");
+
+        return (root, query, criteriaBuilder) -> {
             List<Predicate> predicates = new ArrayList<>();
 
-            if (userId != null) {
-                predicates.add(criteriaBuilder.equal(root.get("user").get("id"), userId));
+            if (actorOrUserId != null) {
+                Predicate byActorId = criteriaBuilder.equal(root.get("actorId"), actorOrUserId);
+                Predicate byUserId = criteriaBuilder.equal(root.join("user", javax.persistence.criteria.JoinType.LEFT).get("id"), actorOrUserId);
+                predicates.add(criteriaBuilder.or(byActorId, byUserId));
             }
-            if (action != null && !action.isEmpty()) {
-                predicates.add(criteriaBuilder.like(criteriaBuilder.lower(root.get("action")), "%" + action.toLowerCase() + "%"));
+            if (action != null && !action.trim().isEmpty()) {
+                String pattern = "%" + escapeLike(action.trim().toLowerCase()) + "%";
+                predicates.add(criteriaBuilder.like(criteriaBuilder.lower(root.get("action")), pattern, '\\'));
             }
-            if (resource != null && !resource.isEmpty()) {
-                predicates.add(criteriaBuilder.like(criteriaBuilder.lower(root.get("resource")), "%" + resource.toLowerCase() + "%"));
+            if (resource != null && !resource.trim().isEmpty()) {
+                String pattern = "%" + escapeLike(resource.trim().toLowerCase()) + "%";
+                predicates.add(criteriaBuilder.like(criteriaBuilder.lower(root.get("resource")), pattern, '\\'));
             }
-            if (startDate != null && !startDate.isEmpty()) {
-                LocalDateTime startDateTime = LocalDate.parse(startDate, DateTimeFormatter.ISO_DATE).atStartOfDay();
-                predicates.add(criteriaBuilder.greaterThanOrEqualTo(root.get("createdAt"), startDateTime));
+            if (search != null && !search.trim().isEmpty()) {
+                String pattern = "%" + escapeLike(search.trim().toLowerCase()) + "%";
+                predicates.add(criteriaBuilder.or(
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("userName")), pattern, '\\'),
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("action")), pattern, '\\'),
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("resource")), pattern, '\\'),
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("createdBy")), pattern, '\\')
+                ));
             }
-            if (endDate != null && !endDate.isEmpty()) {
-                LocalDateTime endDateTime = LocalDate.parse(endDate, DateTimeFormatter.ISO_DATE).atTime(23, 59, 59);
-                predicates.add(criteriaBuilder.lessThanOrEqualTo(root.get("createdAt"), endDateTime));
+            if (parsedStart != null) {
+                predicates.add(criteriaBuilder.greaterThanOrEqualTo(root.get("createdAt"), parsedStart));
+            }
+            if (parsedEndExclusive != null) {
+                predicates.add(criteriaBuilder.lessThan(root.get("createdAt"), parsedEndExclusive));
             }
 
             return criteriaBuilder.and(predicates.toArray(new Predicate[0]));
         };
+    }
 
-        return activityLogRepository.findAll(spec, pageable);
+    private LocalDateTime parseDateParam(String rawDate, boolean endOfDayExclusive, String paramName) {
+        if (rawDate == null || rawDate.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = rawDate.trim();
+        try {
+            if (trimmed.length() == 10) {
+                LocalDate date = LocalDate.parse(trimmed, DateTimeFormatter.ISO_DATE);
+                return endOfDayExclusive ? date.plusDays(1).atStartOfDay() : date.atStartOfDay();
+            }
+            // Supporter aussi ISO_DATE_TIME / yyyy-MM-dd HH:mm:ss
+            if (trimmed.contains("T")) {
+                String withoutZone = trimmed.endsWith("Z") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+                LocalDateTime ldt = LocalDateTime.parse(withoutZone, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                return endOfDayExclusive ? ldt.plusNanos(1) : ldt;
+            }
+            LocalDateTime ldt = LocalDateTime.parse(trimmed, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            return endOfDayExclusive ? ldt.plusSeconds(1) : ldt;
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("Format de date invalide pour '" + paramName + "' (attendu YYYY-MM-DD): " + rawDate);
+        }
+    }
+
+    private String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     public AnalyticsMetricsDTO getAnalyticsMetrics() {
